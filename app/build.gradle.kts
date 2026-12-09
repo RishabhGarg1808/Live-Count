@@ -35,6 +35,11 @@ android {
         compose = true
         mlModelBinding = true
     }
+    sourceSets {
+        getByName("main") {
+            assets.directories.add("src/main/ml")
+        }
+    }
 }
 
 kotlin {

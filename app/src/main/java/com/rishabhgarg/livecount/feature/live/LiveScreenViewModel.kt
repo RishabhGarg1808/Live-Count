@@ -2,6 +2,7 @@ package com.rishabhgarg.livecount.feature.live
 
 import androidx.camera.core.CameraSelector
 import androidx.lifecycle.ViewModel
+import com.rishabhgarg.livecount.core.common.DetectionResults
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +78,19 @@ class LiveScreenViewModel : ViewModel() {
     fun updateDetectedCount(count: Int) {
         _uiState.update {
             it.copy(detectedCount = count.coerceAtLeast(0))
+        }
+    }
+
+    fun updateDetectionResults(results: DetectionResults) {
+        _uiState.update {
+            it.copy(
+                detectedCount = results.totalCount,
+                detections = results.detections,
+                classCounts = results.classCounts,
+                sourceWidth = results.sourceWidth,
+                sourceHeight = results.sourceHeight,
+                inferenceTimeMs = results.inferenceTimeMs
+            )
         }
     }
 

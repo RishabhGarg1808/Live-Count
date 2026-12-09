@@ -1,6 +1,8 @@
 package com.rishabhgarg.livecount.feature.live
 
 import android.widget.Toast
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +32,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,7 +45,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rishabhgarg.livecount.core.camera.CameraConfig
+import com.rishabhgarg.livecount.core.camera.CameraFrameAnalyzer
 import com.rishabhgarg.livecount.core.camera.CameraManger
+import com.rishabhgarg.livecount.core.common.Detection
+import com.rishabhgarg.livecount.core.common.DetectionSettings
+import com.rishabhgarg.livecount.core.inference.ModelManager
+import com.rishabhgarg.livecount.core.inference.ObjectDetector
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 @Composable
@@ -53,6 +67,52 @@ fun LiveScreen(
     val context = LocalContext.current
     val uiState by liveScreenViewModel.uiState.collectAsStateWithLifecycle()
     val cameraManager = remember { CameraManger(context) }
+    val inferenceDispatcher = remember {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    }
+
+    var modelManager by remember { mutableStateOf<ModelManager?>(null) }
+    var objectDetector by remember { mutableStateOf<ObjectDetector?>(null) }
+    var frameAnalyzer by remember { mutableStateOf<CameraFrameAnalyzer?>(null) }
+
+    LaunchedEffect(Unit) {
+        withContext(inferenceDispatcher) {
+            try {
+                val manager = ModelManager(context.applicationContext)
+                val settings = DetectionSettings(
+                    targetWidth = 640,
+                    targetHeight = 640,
+                    useNchw = true,
+                )
+                val detector = ObjectDetector(
+                    modelManager = manager,
+                    detection = Detection(settings),
+                )
+                val analyzer = CameraFrameAnalyzer(
+                    objectDetector = detector,
+                    confidenceThresholdProvider = {
+                        liveScreenViewModel.uiState.value.confidenceThreshold
+                    },
+                    iouThresholdProvider = {
+                        liveScreenViewModel.uiState.value.iouThreshold
+                    },
+                    maxDetectionsProvider = {
+                        liveScreenViewModel.uiState.value.maxDetections
+                    },
+                    onResults = { results ->
+                        liveScreenViewModel.updateDetectionResults(results)
+                    },
+                )
+                modelManager = manager
+                objectDetector = detector
+                frameAnalyzer = analyzer
+            } catch (e: Exception) {
+                liveScreenViewModel.onCaptureError(
+                    e.message ?: "Failed to initialize detector"
+                )
+            }
+        }
+    }
 
     LaunchedEffect(uiState.statusMessage) {
         val message = uiState.statusMessage ?: return@LaunchedEffect
@@ -61,7 +121,18 @@ fun LiveScreen(
     }
 
     DisposableEffect(cameraManager) {
-        onDispose { cameraManager.release() }
+        onDispose {
+            cameraManager.release()
+            frameAnalyzer?.close()
+            CoroutineScope(inferenceDispatcher).launch {
+                try {
+                    objectDetector?.close()
+                    modelManager?.close()
+                } finally {
+                    inferenceDispatcher.close()
+                }
+            }
+        }
     }
 
     CameraScreen(
@@ -98,10 +169,18 @@ fun LiveScreen(
         previewContent = {
             CameraPreview(
                 cameraManager = cameraManager,
+                analyzer = frameAnalyzer,
                 initialLensFacing = uiState.lensFacing,
                 onCameraReady = {
                     liveScreenViewModel.updateFlashAvailability(cameraManager.isFlashAvailable())
                 }
+            )
+            DetectionOverlay(
+                detections = uiState.detections,
+                sourceWidth = uiState.sourceWidth,
+                sourceHeight = uiState.sourceHeight,
+                isFrontCamera = uiState.lensFacing == CameraSelector.LENS_FACING_FRONT,
+                modifier = Modifier.fillMaxSize(),
             )
         }
     )
@@ -260,6 +339,7 @@ fun CameraScreen(
 @Composable
 fun CameraPreview(
     cameraManager: CameraManger,
+    analyzer: ImageAnalysis.Analyzer?,
     initialLensFacing: Int,
     onCameraReady: () -> Unit,
     modifier: Modifier = Modifier
@@ -268,9 +348,10 @@ fun CameraPreview(
     val previewView = remember { PreviewView(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(cameraManager) {
+    LaunchedEffect(cameraManager, analyzer) {
         cameraManager.startCamera(
             lifecycleOwner = lifecycleOwner,
+            analyzer = analyzer,
             previewView = previewView,
             config = CameraConfig(lensFacing = initialLensFacing)
         )
