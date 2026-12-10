@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
 }
 
 android {
@@ -49,6 +50,14 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
+    val roomVersion = "2.8.4"
+
+    implementation("androidx.room:room-runtime:$roomVersion")
+    implementation("androidx.room:room-ktx:$roomVersion")
+    ksp("androidx.room:room-compiler:$roomVersion")
+
+
 
     implementation(libs.androidx.compose.material.icons)
     implementation(platform(libs.androidx.compose.bom))

@@ -21,7 +21,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
 class CameraManger(
-    private val context: Context
+    private val context: Context,
+    private val externalAnalysisExecutor: ExecutorService? = null,
 ) {
     private var cameraProvider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -29,7 +30,7 @@ class CameraManger(
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
 
-    private var analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var ownedAnalysisExecutor: ExecutorService? = null
 
     private var currentLifecycleOwner: LifecycleOwner? = null
     private var currentPreviewView: PreviewView? = null
@@ -37,6 +38,17 @@ class CameraManger(
     private var currentConfig: CameraConfig = CameraConfig()
 
     private var isTorchEnabled: Boolean = false
+
+    private fun getOrCreateAnalysisExecutor(): ExecutorService {
+        externalAnalysisExecutor?.let { return it }
+        val existing = ownedAnalysisExecutor
+        if (existing != null && !existing.isShutdown) {
+            return existing
+        }
+        return Executors.newSingleThreadExecutor().also {
+            ownedAnalysisExecutor = it
+        }
+    }
 
     suspend fun startCamera(
         lifecycleOwner: LifecycleOwner,
@@ -48,10 +60,6 @@ class CameraManger(
         currentPreviewView = previewView
         currentAnalyzer = analyzer
         currentConfig = config
-
-        if (analysisExecutor.isShutdown) {
-            analysisExecutor = Executors.newSingleThreadExecutor()
-        }
 
         val provider = cameraProvider ?: context.getCameraProvider().also {
             cameraProvider = it
@@ -153,7 +161,8 @@ class CameraManger(
 
     fun release() {
         stopCamera()
-        analysisExecutor.shutdown()
+        ownedAnalysisExecutor?.shutdown()
+        ownedAnalysisExecutor = null
         currentLifecycleOwner = null
         currentPreviewView = null
         currentAnalyzer = null
@@ -199,7 +208,7 @@ class CameraManger(
                 .setBackpressureStrategy(config.backpressureStrategy)
                 .build()
                 .apply {
-                    setAnalyzer(analysisExecutor, frameAnalyzer)
+                    setAnalyzer(getOrCreateAnalysisExecutor(), frameAnalyzer)
                 }
         }
 

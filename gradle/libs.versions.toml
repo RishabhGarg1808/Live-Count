@@ -8,6 +8,7 @@ lifecycleRuntimeKtx = "2.11.1"
 activityCompose = "1.13.0"
 kotlin = "2.2.10"
 composeBom = "2026.02.01"
+ksp = "2.3.15"
 
 cameraCore = "1.7.0"
 cameraLifecycle = "1.7.0"
@@ -45,4 +46,5 @@ tensorflow-lite-metadata = { group = "org.tensorflow", name = "tensorflow-lite-m
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 

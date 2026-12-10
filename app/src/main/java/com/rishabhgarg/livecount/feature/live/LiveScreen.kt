@@ -1,5 +1,6 @@
 package com.rishabhgarg.livecount.feature.live
 
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -34,9 +35,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
@@ -47,38 +50,71 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rishabhgarg.livecount.core.camera.CameraConfig
 import com.rishabhgarg.livecount.core.camera.CameraFrameAnalyzer
 import com.rishabhgarg.livecount.core.camera.CameraManger
+import com.rishabhgarg.livecount.core.camera.toRotatedBitmap
 import com.rishabhgarg.livecount.core.common.Detection
+import com.rishabhgarg.livecount.core.common.DetectionResults
 import com.rishabhgarg.livecount.core.common.DetectionSettings
 import com.rishabhgarg.livecount.core.inference.ModelManager
 import com.rishabhgarg.livecount.core.inference.ObjectDetector
+import com.rishabhgarg.livecount.feature.settings.SettingsUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 @Composable
 fun LiveScreen(
     liveScreenViewModel: LiveScreenViewModel,
+    settingsUiState: SettingsUiState = SettingsUiState(),
+    onIouThresholdChange: (Float) -> Unit = liveScreenViewModel::updateIouThreshold,
+    onConfidenceThresholdChange: (Float) -> Unit = liveScreenViewModel::updateConfidenceThreshold,
+    onCaptureSaved: (DetectionResults, String) -> Unit = { _, _ -> },
     onSettingsClick: () -> Unit = {},
-    onHistoryClick: () -> Unit = {}
+    onHistoryClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val uiState by liveScreenViewModel.uiState.collectAsStateWithLifecycle()
-    val cameraManager = remember { CameraManger(context) }
-    val inferenceDispatcher = remember {
-        Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    val coroutineScope = rememberCoroutineScope()
+    val inferenceExecutor = remember { Executors.newSingleThreadExecutor() }
+    val inferenceDispatcher = remember(inferenceExecutor) {
+        inferenceExecutor.asCoroutineDispatcher()
+    }
+    val cameraManager = remember(context, inferenceExecutor) {
+        CameraManger(
+            context = context,
+            externalAnalysisExecutor = inferenceExecutor,
+        )
     }
 
     var modelManager by remember { mutableStateOf<ModelManager?>(null) }
     var objectDetector by remember { mutableStateOf<ObjectDetector?>(null) }
     var frameAnalyzer by remember { mutableStateOf<CameraFrameAnalyzer?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(settingsUiState) {
+        liveScreenViewModel.applySettings(settingsUiState)
+    }
+
+    LaunchedEffect(settingsUiState.useGpuAcceleration) {
+        val previousAnalyzer = frameAnalyzer
+        val previousDetector = objectDetector
+        val previousManager = modelManager
+        frameAnalyzer = null
+        objectDetector = null
+        modelManager = null
+        previousAnalyzer?.close()
+
         withContext(inferenceDispatcher) {
+            previousDetector?.close()
+            previousManager?.close()
             try {
-                val manager = ModelManager(context.applicationContext)
+                val manager = ModelManager(
+                    context = context.applicationContext,
+                    useGpu = settingsUiState.useGpuAcceleration,
+                )
                 val settings = DetectionSettings(
                     targetWidth = 640,
                     targetHeight = 640,
@@ -153,8 +189,52 @@ fun LiveScreen(
                 liveScreenViewModel.onCaptureStarted()
                 cameraManager.captureFrame(
                     onImageCaptured = { imageProxy ->
+                        val bitmap = try {
+                            imageProxy.toRotatedBitmap()
+                        } catch (e: Exception) {
+                            imageProxy.close()
+                            liveScreenViewModel.onCaptureError(
+                                e.message ?: "Failed to process captured frame"
+                            )
+                            return@captureFrame
+                        }
                         imageProxy.close()
-                        liveScreenViewModel.onCaptureSuccess()
+
+                        coroutineScope.launch {
+                            try {
+                                val detector = objectDetector
+                                if (detector == null) {
+                                    liveScreenViewModel.onCaptureError("Detector is not ready yet")
+                                    return@launch
+                                }
+                                val (result, savedPath) = withContext(inferenceDispatcher) {
+                                    val detectionResult = detector.detect(
+                                        bitmap = bitmap,
+                                        confidenceThreshold = liveScreenViewModel.uiState.value.confidenceThreshold,
+                                        iouThreshold = liveScreenViewModel.uiState.value.iouThreshold,
+                                        maxDetections = liveScreenViewModel.uiState.value.maxDetections,
+                                    )
+                                    val capturePath = saveCaptureBitmap(
+                                        capturesDir = File(context.filesDir, "captures"),
+                                        bitmap = bitmap,
+                                    )
+                                    detectionResult to capturePath
+                                }
+                                liveScreenViewModel.updateDetectionResults(result)
+                                onCaptureSaved(result, savedPath)
+                                liveScreenViewModel.onCaptureSuccess(
+                                    "Saved ${result.totalCount} detected objects"
+                                )
+                            } catch (e: Exception) {
+                                liveScreenViewModel.onCaptureError(
+                                    e.message ?: "Failed to detect captured frame"
+                                )
+                            } finally {
+                                if (!bitmap.isRecycled) {
+                                    bitmap.recycle()
+                                }
+                            }
+                        }
                     },
                     onError = { exception ->
                         liveScreenViewModel.onCaptureError(
@@ -164,8 +244,8 @@ fun LiveScreen(
                 )
             }
         },
-        onIouThresholdChange = liveScreenViewModel::updateIouThreshold,
-        onConfidenceThresholdChange = liveScreenViewModel::updateConfidenceThreshold,
+        onIouThresholdChange = onIouThresholdChange,
+        onConfidenceThresholdChange = onConfidenceThresholdChange,
         previewContent = {
             CameraPreview(
                 cameraManager = cameraManager,
@@ -180,6 +260,8 @@ fun LiveScreen(
                 sourceWidth = uiState.sourceWidth,
                 sourceHeight = uiState.sourceHeight,
                 isFrontCamera = uiState.lensFacing == CameraSelector.LENS_FACING_FRONT,
+                showBoundingBoxes = uiState.showBoundingBoxes,
+                showConfidenceScore = uiState.showConfidenceScore,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -248,6 +330,7 @@ fun CameraScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(Color.Black)
+                .clipToBounds()
         ) {
             previewContent()
         }
@@ -317,7 +400,7 @@ fun CameraScreen(
             Slider(
                 value = uiState.iouThreshold,
                 onValueChange = onIouThresholdChange,
-                valueRange = 0.05f..0.95f
+                valueRange = 0.1f..0.95f
             )
 
             Row(
@@ -330,7 +413,7 @@ fun CameraScreen(
             Slider(
                 value = uiState.confidenceThreshold,
                 onValueChange = onConfidenceThresholdChange,
-                valueRange = 0.05f..0.95f
+                valueRange = 0.1f..0.95f
             )
         }
     }
@@ -377,4 +460,22 @@ fun LiveScreenPreview() {
         onIouThresholdChange = {},
         onConfidenceThresholdChange = {}
     )
+}
+
+private fun saveCaptureBitmap(
+    capturesDir: File,
+    bitmap: Bitmap,
+): String {
+    return try {
+        if (!capturesDir.exists()) {
+            capturesDir.mkdirs()
+        }
+        val outputFile = File(capturesDir, "capture_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outputFile).use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+        }
+        outputFile.absolutePath
+    } catch (_: Exception) {
+        ""
+    }
 }

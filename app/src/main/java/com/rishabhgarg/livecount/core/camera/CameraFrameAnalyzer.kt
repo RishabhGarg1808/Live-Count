@@ -67,39 +67,39 @@ class CameraFrameAnalyzer(
         isClosed = true
     }
 
-    private fun ImageProxy.toRotatedBitmap(): Bitmap {
-        val rawBitmap = toBitmap()
-        val rotationDegrees = imageInfo.rotationDegrees
-        if (rotationDegrees == 0) {
-            return rawBitmap
-        }
-
-        val matrix = Matrix().apply {
-            postRotate(rotationDegrees.toFloat())
-        }
-        return try {
-            val rotated = Bitmap.createBitmap(
-                rawBitmap,
-                0,
-                0,
-                rawBitmap.width,
-                rawBitmap.height,
-                matrix,
-                true,
-            )
-            if (rotated !== rawBitmap && !rawBitmap.isRecycled) {
-                rawBitmap.recycle()
-            }
-            rotated
-        } catch (t: Throwable) {
-            if (!rawBitmap.isRecycled) {
-                rawBitmap.recycle()
-            }
-            throw t
-        }
-    }
-
     private companion object {
         const val TAG = "CameraFrameAnalyzer"
+    }
+}
+
+fun ImageProxy.toRotatedBitmap(): Bitmap {
+    val rawBitmap = toBitmap()
+    val rotationDegrees = imageInfo.rotationDegrees
+    if (rotationDegrees == 0) {
+        return rawBitmap
+    }
+
+    val matrix = Matrix().apply {
+        postRotate(rotationDegrees.toFloat())
+    }
+    return try {
+        val rotated = Bitmap.createBitmap(
+            rawBitmap,
+            0,
+            0,
+            rawBitmap.width,
+            rawBitmap.height,
+            matrix,
+            true,
+        )
+        if (rotated !== rawBitmap && !rawBitmap.isRecycled) {
+            rawBitmap.recycle()
+        }
+        rotated
+    } catch (t: Throwable) {
+        if (!rawBitmap.isRecycled) {
+            rawBitmap.recycle()
+        }
+        throw t
     }
 }
